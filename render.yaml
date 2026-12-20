@@ -1,0 +1,18 @@
+# Render 部署設定（Blueprint）
+# 用法：把本目錄推到 GitHub → Render Dashboard → New → Blueprint → 選這個 repo
+# Render 會照下面設定建立一個 Free Web Service。
+services:
+  - type: web
+    name: ni-xi-xiu-xian-server
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: MAX_PARTY_SIZE
+        value: 4
+    healthCheckPath: /health

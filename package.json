@@ -1,0 +1,1 @@
+{"dependencies":{"bcryptjs":"^2.4.3","ws":"^8.18.0"},"description":"逆襲修仙：廢柴系統覺醒 — 最小可用多人遊戲後端（Node.js + WebSocket）","engines":{"node":">=20"},"main":"server.js","name":"ni-xi-xiu-xian-server","scripts":{"start":"node server.js","test":"node test-client.js"},"type":"commonjs","version":"1.0.0"}
