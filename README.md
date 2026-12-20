@@ -97,6 +97,19 @@ npm test
 | `SESSION_SECRET` | 是 | `render.yaml` 會自動產生；自己部署時一定要改成隨機字串 |
 | `DATA_DIR` | 否 | 預設 `./data` |
 | `MAX_PARTY_SIZE` | 否 | 預設 4 |
+| `GM_USERNAMES` | 否 | GM 帳號名（逗號分隔）。伺服器只用這個環境變數判斷 GM 身分，GM 密碼絕對不要寫在程式碼或環境變數裡，用正常註冊流程以 bcrypt 雜湊儲存。Render 上設定後要重新部署才生效。 |
+
+## GM 帳號（遊戲管理員）
+
+- GM 用正常註冊／登入流程建立帳號，密碼只存 bcrypt 雜湊。
+- 伺服器在註冊／登入／token 重連時，用 `GM_USERNAMES` 環境變數判斷該帳號是否為 GM，寫入帳號紀錄的 `isGM` 欄位；登入回傳的 `profile` 和大廳列表會帶 `isGM: true`，遊戲前端只憑這個欄位顯示 GM 徽章與 GM 面板，**前端程式碼裡沒有任何 GM 帳號或密碼**，普通玩家看不到 GM 面板。
+- GM 面板功能（全部伺服器端驗證，非 GM 呼叫會被拒絕 `not_gm`）：
+  - `{"type":"gm_announce","text":"..."}` 全服公告（全體收到 `gm_announce`）
+  - `{"type":"gm_stats"}` 伺服器狀態（線上人數、隊伍數、關卡數、註冊總數、禁言名單、線上列表）
+  - `{"type":"gm_kick","username":"..."}` 踢出線上玩家（不能踢 GM）
+  - `{"type":"gm_mute","username":"...","muted":true}` 禁言／解除禁言（被禁言者發言會被拒絕，收到 `gm_muted`）
+  - `{"type":"gm_give","username":"...","gold":1000,"item":"..."}` 發金幣／物品給玩家（對方線上時收到 `gm_grant`，由前端入帳）
+- 注意：Render 免費版檔案系統是暫存的，服務重啟／重新部署後 `data/users.json` 會遺失，GM 帳號要重註冊（`GM_USERNAMES` 環境變數仍在，重新註冊同一帳號名就會自動恢復 GM 身分）。正式用請接資料庫。
 | `CORS_ORIGIN` | 否 | 預設 `*`（本後端是 WebSocket，瀏覽器連線不受 CORS 限） |
 
 ## 通訊協定（給遊戲前端接）
@@ -127,6 +140,7 @@ npm test
 | `{"type":"stage_state","hp":80,"x":10,"y":5}` | 同步自己位置／血量 | 全隊收到 `{"type":"stage_state","from":"...","players":{...}}` |
 | `{"type":"stage_boss_hit","damage":120}` | 對 Boss 造成傷害 | 全隊收到 `{"type":"stage_boss_hp","bossHp":...}`；血量歸零全隊收到 `{"type":"stage_complete","stageId":1,"reward":"..."}` |
 | `{"type":"logout"}` | 登出 | `{"type":"logout_ok"}` |
+| GM 專用（伺服器驗證 `isGM`，非 GM 會被拒絕） | 見上方「GM 帳號」一節：`gm_announce` 全服公告、`gm_stats` 伺服器狀態、`gm_kick` 踢人、`gm_mute` 禁言／解禁、`gm_give` 發金幣／物品 | `{"type":"gm_ok",...}`／`{"type":"gm_stats",...}`／`{"type":"gm_grant",...}` |
 
 **伺服器主動推播：** `{"type":"lobby_update","lobby":[{username,nickname,level,job}]}`（有人上下線、更新資料時）。
 

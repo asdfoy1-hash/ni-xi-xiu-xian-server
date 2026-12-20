@@ -15,4 +15,6 @@ services:
         generateValue: true
       - key: MAX_PARTY_SIZE
         value: 4
+      - key: GM_USERNAMES
+        value: ""
     healthCheckPath: /health

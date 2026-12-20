@@ -22,6 +22,20 @@ const PORT = Number(process.env.PORT || 3000);
 const SESSION_SECRET = process.env.SESSION_SECRET || "dev-only-change-me";
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "data");
 const MAX_PARTY_SIZE = Number(process.env.MAX_PARTY_SIZE || 4);
+// GM 帳號：只用環境變數 GM_USERNAMES（逗號分隔的帳號名）判斷，
+// 絕對不要把 GM 帳號或密碼寫進程式碼、GitHub 或遊戲前端。
+// Render 上部署後，在 Dashboard → Environment 設定 GM_USERNAMES 後重新部署才生效。
+const GM_USERNAMES = String(process.env.GM_USERNAMES || "")
+  .split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+function isGMUsername(username) {
+  return GM_USERNAMES.includes(String(username || "").toLowerCase());
+}
+function applyGMFlag(user) {
+  const flag = isGMUsername(user.username);
+  if (user.isGM !== flag) { user.isGM = flag; saveUsers(users); }
+  else user.isGM = flag;
+  return user;
+}
 const USERS_FILE = path.join(DATA_DIR, "users.json");
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -73,7 +87,7 @@ const stages = new Map(); // partyId -> { stageId, bossHp, bossMaxHp, players: {
 let nextPartyId = 1;
 
 function publicProfile(u) {
-  return { username: u.username, nickname: u.nickname, level: u.level, job: u.job || "無" };
+  return { username: u.username, nickname: u.nickname, level: u.level, job: u.job || "無", isGM: !!u.isGM };
 }
 function lobbyList() {
   return [...online.values()].map((p) => publicProfile(p.user));
@@ -145,7 +159,7 @@ function handleMessage(ws, ctx, msg) {
       return send(ws, { type: "error", code: "bad_password", message: "密碼至少 6 碼" });
     if (findUser(username))
       return send(ws, { type: "error", code: "user_exists", message: "帳號已被註冊" });
-    const user = { username, nickname, passwordHash: bcrypt.hashSync(password, 10), level: 1, job: "無", createdAt: new Date().toISOString() };
+    const user = { username, nickname, passwordHash: bcrypt.hashSync(password, 10), level: 1, job: "無", createdAt: new Date().toISOString(), isGM: isGMUsername(username), muted: false };
     users.push(user);
     saveUsers(users);
     return send(ws, { type: "registered", username, nickname });
@@ -155,6 +169,7 @@ function handleMessage(ws, ctx, msg) {
     const user = findUser(msg.username || "");
     if (!user || !bcrypt.compareSync(String(msg.password || ""), user.passwordHash))
       return send(ws, { type: "error", code: "bad_login", message: "帳號或密碼錯誤" });
+    applyGMFlag(user);
     if (online.has(user.username))
       return send(ws, { type: "error", code: "already_online", message: "此帳號已在別處登入" });
     ctx.user = user;
@@ -168,6 +183,7 @@ function handleMessage(ws, ctx, msg) {
   if (!ctx.user && msg.token) {
     const user = verifyToken(msg.token);
     if (user && !online.has(user.username)) {
+      applyGMFlag(user);
       ctx.user = user;
       online.set(user.username, { ws, user, partyId: null });
       send(ws, { type: "login_ok", token: msg.token, profile: publicProfile(user), lobby: lobbyList() });
@@ -178,10 +194,56 @@ function handleMessage(ws, ctx, msg) {
   const me = online.get(ctx.user.username);
   const user = ctx.user;
 
+  // ---------- GM 專用指令（伺服器端驗證 isGM，普通玩家呼叫一律拒絕） ----------
+  if (type.startsWith("gm_")) {
+    if (!user.isGM) return send(ws, { type: "error", code: "not_gm", message: "需要 GM 權限" });
+    if (type === "gm_announce") {
+      const text = String(msg.text || "").slice(0, 200);
+      if (!text.trim()) return send(ws, { type: "error", code: "empty_text", message: "公告內容不可空白" });
+      return broadcast({ type: "gm_announce", from: user.nickname, username: user.username, text, time: Date.now() });
+    }
+    if (type === "gm_stats") {
+      return send(ws, { type: "gm_stats", online: online.size, parties: parties.size, stages: stages.size, totalUsers: users.length, mutedUsers: users.filter((u) => u.muted).map((u) => u.username), onlineUsers: lobbyList() });
+    }
+    if (type === "gm_kick") {
+      const targetName = String(msg.username || "");
+      if (isGMUsername(targetName)) return send(ws, { type: "error", code: "cannot_kick_gm", message: "不能踢出 GM" });
+      const target = online.get(targetName);
+      if (!target) return send(ws, { type: "error", code: "not_online", message: "對方不在線上" });
+      leaveParty(targetName);
+      online.delete(targetName);
+      try { target.ws.close(4001, "kicked by GM"); } catch {}
+      broadcast({ type: "lobby_update", lobby: lobbyList() });
+      return send(ws, { type: "gm_ok", action: "kick", username: targetName });
+    }
+    if (type === "gm_mute") {
+      const targetUser = findUser(msg.username || "");
+      if (!targetUser) return send(ws, { type: "error", code: "no_user", message: "找不到此帳號" });
+      if (isGMUsername(targetUser.username)) return send(ws, { type: "error", code: "cannot_mute_gm", message: "不能禁言 GM" });
+      targetUser.muted = msg.muted !== false;
+      saveUsers(users);
+      const t = online.get(targetUser.username);
+      if (t) send(t.ws, { type: "gm_muted", muted: targetUser.muted });
+      return send(ws, { type: "gm_ok", action: "mute", username: targetUser.username, muted: targetUser.muted });
+    }
+    if (type === "gm_give") {
+      const targetUser = findUser(msg.username || "");
+      if (!targetUser) return send(ws, { type: "error", code: "no_user", message: "找不到此帳號" });
+      const gold = Math.max(0, Math.min(1000000, Number(msg.gold || 0)));
+      const item = typeof msg.item === "string" ? msg.item.slice(0, 50) : "";
+      if (!gold && !item) return send(ws, { type: "error", code: "empty_give", message: "請指定金幣或物品" });
+      const t = online.get(targetUser.username);
+      if (t) send(t.ws, { type: "gm_grant", gold, item, from: user.nickname });
+      return send(ws, { type: "gm_ok", action: "give", username: targetUser.username, gold, item });
+    }
+    return send(ws, { type: "error", code: "unknown_gm_type", message: `不支援的 GM 指令：${type}` });
+  }
+
   if (type === "chat") {
+    if (user.muted) return send(ws, { type: "error", code: "muted", message: "你已被 GM 禁言" });
     const text = String(msg.text || "").slice(0, 200);
     if (!text.trim()) return;
-    return broadcast({ type: "chat", from: user.nickname, username: user.username, text, time: Date.now() });
+    return broadcast({ type: "chat", from: user.nickname, username: user.username, isGM: !!user.isGM, text, time: Date.now() });
   }
 
   if (type === "profile_update") {
